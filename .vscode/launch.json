@@ -79,6 +79,28 @@
       "justMyCode": true
     },
     {
+      "name": "Blatt 6: Trigger (07:20, handelt)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "agent",
+      "args": ["--trigger"],
+      "env": { "CONDITION": "direct" },
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Blatt 6: Trigger in der Ruhezeit (23:10)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "agent",
+      "args": ["--trigger"],
+      "env": { "CONDITION": "direct", "NOW": "2026-10-29T23:10" },
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
       "name": "Eigene Frage",
       "type": "debugpy",
       "request": "launch",

@@ -21,6 +21,7 @@ class RunLog:
         self.path = folder / f"{self.run_id}.jsonl"
         self.model = None      # beide werden gesetzt, sobald die Konfiguration gelesen ist
         self.condition = None  # preview oder direct
+        self.origin = "request"  # request = Frage von außen, trigger = von selbst (--trigger)
 
     def write(self, event, *, tool=None, args=None, ok=True, duration_ms=0, **extra):
         """Schreibt eine Zeile. Die Pflichtfelder stehen immer drin, `extra` kommt dazu."""
@@ -28,13 +29,15 @@ class RunLog:
             "ts": datetime.now(timezone.utc).isoformat(),
             "run_id": self.run_id,
             "event": event,  # user_task, tool_call, tool_result, final, error,
-                             # approval_request, approval_granted, approval_denied
+                             # approval_request, approval_granted, approval_denied,
+                             # trigger, skipped
             "tool": tool,
             "args": args,
             "ok": ok,
             "model": self.model,
             "duration_ms": duration_ms,
             "condition": self.condition,
+            "origin": self.origin,
             **extra,
         }
         with self.path.open("a", encoding="utf-8") as file:

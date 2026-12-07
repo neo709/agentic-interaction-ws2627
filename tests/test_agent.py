@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ from openai import APIConnectionError
 from openai.types.chat import ChatCompletionMessage
 
 from agent import __main__ as main_module
-from agent import config, loop, tools
+from agent import config, loop, tools, trigger
 
 
 def wants_tools(*calls):
@@ -46,9 +47,22 @@ def fake_data(base_url, path):
     }.get(path)
 
 
+# Wie context.json in den Mock-Daten.
+SIGNAL = {"type": "travel_time",
+          "note": "Zwischen Standup in Ulm (bis 10:00) und Werkstattbesuch in München "
+                  "(ab 11:00) liegt keine Reisezeit im Kalender."}
+CONTEXT = {"now": "2026-10-29T07:20", "quiet_hours": ["22:00", "07:00"], "home": "Ulm",
+           "signals": [SIGNAL]}
+
+
 class AgentRunTests(unittest.TestCase):
-    def run_agent(self, model_replies, env=None, user_input=""):
-        """Startet einen Lauf. `user_input` ist das, was die Person bei Rückfragen eintippt."""
+    def run_agent(self, model_replies, env=None, user_input="", argv=("Testfrage",),
+                  context=CONTEXT):
+        """Startet einen Lauf. `user_input` ist das, was die Person bei Rückfragen eintippt.
+
+        `argv` sind die Argumente nach `python -m agent`, `context` ist der Inhalt von
+        context.json (None = gibt es nicht).
+        """
         environment = {
             "OPENAI_BASE_URL": "http://model.invalid/v1",
             "MODEL": "test-model",
@@ -67,8 +81,9 @@ class AgentRunTests(unittest.TestCase):
                 patch.object(main_module, "LOG_DIR", Path(folder)),
                 patch.object(tools, "EVENTS_FILE", events_file),
                 patch.object(loop, "call_model", side_effect=model_replies) as model,
-                patch.object(tools, "fetch_json", side_effect=fake_data),
-                patch("sys.argv", ["agent", "Testfrage"]),
+                patch.object(tools, "fetch_json", side_effect=lambda base_url, path:
+                             context if path == "context.json" else fake_data(base_url, path)),
+                patch("sys.argv", ["agent", *argv]),
                 patch("sys.stdin", io.StringIO(user_input)),
                 redirect_stdout(stdout),
                 redirect_stderr(stderr),
@@ -291,6 +306,103 @@ class AgentRunTests(unittest.TestCase):
         # Werkzeuge: call_model bekommt die Bedingung gar nicht übergeben und schickt
         # deshalb immer dieselbe Liste TOOL_SCHEMAS.
         self.assertNotIn("condition", inspect.signature(loop.call_model).parameters)
+
+    # --- Übung 6: Trigger ----------------------------------------------------
+
+    def trigger(self, model_replies=(), env=None, **options):
+        return self.run_agent(list(model_replies), env={"CONDITION": "direct", **(env or {})},
+                              argv=("--trigger",), **options)
+
+    def test_requested_run_is_marked_as_request(self):
+        _, _, _, log = self.run_agent([wants_tools(("calendar", {"date": "2026-10-29"})),
+                                       answers("Standup")])
+        self.assertTrue(all(entry["origin"] == "request" for entry in log))
+
+    def test_trigger_turns_signal_into_task_and_log_shows_origin(self):
+        code, out, _, log = self.trigger([
+            wants_tools(("calendar", {"date": "2026-10-29"})),
+            wants_tools(("connections", {"from_city": "ulm", "to_city": "muenchen",
+                                         "date": "2026-10-29"})),
+            answers("Keine machbare Verbindung – nichts angelegt."),
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "Keine machbare Verbindung – nichts angelegt.")
+        self.assertTrue(all(entry["origin"] == "trigger" for entry in log))
+        first = log[0]
+        self.assertEqual(first["event"], "trigger")
+        self.assertEqual(first["signals"], [SIGNAL])  # welcher Hinweis ausgelöst hat
+        self.assertTrue(first["acting"])
+        task = next(entry["task"] for entry in log if entry["event"] == "user_task")
+        self.assertIn(SIGNAL["note"], task)
+        self.assertEqual(self.events, [])  # keine Lösung → nichts angelegt
+        self.assertEqual(log[-1]["event"], "final")
+
+    def test_trigger_still_follows_condition(self):
+        travel = {"date": "2026-10-29", "start": "10:05", "end": "10:55", "title": "Fahrt"}
+        steps = [wants_tools(("create_event", travel)), answers("Fahrt eingetragen")]
+        self.trigger(steps)
+        self.assertEqual(len(self.events), 1)  # direct: angelegt
+        _, _, err, log = self.trigger(steps, env={"CONDITION": "preview"}, user_input="n\n")
+        self.assertIn("[j/N]", err)  # preview: erst gefragt …
+        self.assertEqual(self.events, [])  # … und nach Nein nichts angelegt
+
+    def test_quiet_hours_do_nothing_and_say_why(self):
+        for now in ["2026-10-29T22:00", "2026-10-29T23:10", "2026-10-30T03:00",
+                    "2026-10-30T06:59"]:
+            with self.subTest(now=now):
+                code, out, _, log = self.trigger(env={"NOW": now})
+                self.assertEqual(code, 0)
+                self.assertTrue(out.startswith("Nichts zu tun:"))
+                self.assertIn("Ruhezeit", out)
+                self.assertEqual(self.model.call_count, 0)  # das Modell wird nicht gefragt
+                self.assertEqual([entry["event"] for entry in log], ["trigger", "skipped"])
+                self.assertFalse(log[0]["acting"])
+                self.assertEqual(log[0]["now"], now)
+
+    def test_outside_quiet_hours_the_agent_acts(self):
+        for now in ["2026-10-29T07:00", "2026-10-29T21:59"]:
+            with self.subTest(now=now):
+                code, _, _, log = self.trigger([answers("ok")], env={"NOW": now})
+                self.assertEqual(code, 0)
+                self.assertTrue(log[0]["acting"])
+                self.assertEqual(self.model.call_count, 1)
+
+    def test_quiet_hours_within_one_day(self):
+        lunch = ("13:00", "14:00")
+        self.assertTrue(trigger.in_quiet_hours(datetime(2026, 10, 29, 13, 30), lunch))
+        self.assertFalse(trigger.in_quiet_hours(datetime(2026, 10, 29, 14, 0), lunch))
+        self.assertFalse(trigger.in_quiet_hours(datetime(2026, 10, 29, 23, 0), None))
+
+    def test_without_signal_does_nothing(self):
+        for signals in [[], None]:
+            with self.subTest(signals=signals):
+                code, out, _, log = self.trigger(context={**CONTEXT, "signals": signals})
+                self.assertEqual(code, 0)
+                self.assertIn("keinen Hinweis", out)
+                self.assertEqual(self.model.call_count, 0)
+                self.assertEqual(log[-1]["event"], "skipped")
+
+    def test_now_also_replaces_time_for_the_model(self):
+        _, _, _, log = self.trigger([wants_tools(("context", {})), answers("ok")],
+                                    env={"NOW": "2026-10-29T08:00"})
+        self.assertEqual(self.results(log)[0]["result"]["now"], "2026-10-29T08:00")
+
+    def test_invalid_now_does_not_run(self):
+        code, _, err, log = self.trigger(env={"NOW": "29.10.2026 23:10"})
+        self.assertEqual(code, 1)
+        self.assertIn("NOW", err)
+        self.assertEqual(log[-1]["reason"], "config")
+
+    def test_missing_context_is_an_error(self):
+        code, _, err, log = self.trigger(context=None)
+        self.assertEqual(code, 1)
+        self.assertEqual((log[-1]["event"], log[-1]["reason"]), ("error", "context"))
+
+    def test_task_or_trigger_but_not_both(self):
+        for argv in [["agent"], ["agent", "Frage", "--trigger"]]:
+            with self.subTest(argv=argv), patch("sys.argv", argv), \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main_module.main()
 
 
 if __name__ == "__main__":

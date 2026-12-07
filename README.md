@@ -1,8 +1,9 @@
 # Agentic Interaction – WS 2026/27
 
-Ein Agent, der Fragen zu **Terminen, Wetter und Zugverbindungen** beantwortet und
-**Termine anlegen** kann. Das Sprachmodell entscheidet selbst, welche Werkzeuge es
-braucht; die Daten kommen aus den
+Ein Agent, der Fragen zu **Terminen, Wetter und Zugverbindungen** beantwortet,
+**Termine anlegen** kann und mit `--trigger` **von selbst** auf Hinweise im Kontext
+reagiert. Das Sprachmodell entscheidet selbst, welche Werkzeuge es braucht; die Daten
+kommen aus den
 [Mock-Daten](https://github.com/jhbelz/agentic-interaction-data) des Kurses.
 
 ```text
@@ -35,6 +36,7 @@ cp .env.example .env        # danach eigenen OPENAI_API_KEY eintragen
 | `MAX_STEPS` | optional, höchstens so viele Modellaufrufe pro Lauf (Standard 10) |
 | `CONDITION` | **Pflicht** beim Start: `preview` oder `direct` (siehe unten) |
 | `AUTO_APPROVE` | optional, `1` = in `preview` ohne Nachfrage freigeben |
+| `NOW` | optional, ersetzt den Zeitpunkt aus `context.json`, Format `2026-10-29T23:10` |
 
 Umgebungsvariablen haben Vorrang vor `.env`. Statt Groq geht jeder OpenAI-kompatible
 Endpunkt, z. B. OpenRouter: `cp .env.openrouter.example .env`.
@@ -76,7 +78,7 @@ Frage ─▶ Modell ─▶ ruft es Werkzeuge auf?
 | `calendar` | `date` | `calendar/{date}.json` |
 | `weather` | `city`, `date` | `weather/{city}/{date}.json` |
 | `connections` | `from_city`, `to_city`, `date` | `transit/{from}/{to}/{date}.json` |
-| `context` | – | `context.json` (Wohnort, aktuelles Datum) |
+| `context` | – | `context.json` (Wohnort, aktueller Zeitpunkt bzw. `NOW`) |
 | `create_event` | `date`, `start`, `end`, `title` | **schreibt** eine Zeile in `var/calendar.jsonl` |
 
 **Nichts erfinden:** Gibt es für einen Ort oder Tag keine Daten (HTTP 404), liefert das
@@ -92,6 +94,7 @@ aus `index.json` mit (`known_cities`); das Modell korrigiert sich dann auf `muen
 | `agent/loop.py` | die Schleife aus dem Bild oben |
 | `agent/tools.py` | die Werkzeuge und welche davon unumkehrbar sind |
 | `agent/approval.py` | Plan zeigen, fragen, berichten |
+| `agent/trigger.py` | `--trigger`: Kontext lesen, Ruhezeit und Hinweise prüfen |
 | `agent/log.py` | das Protokoll |
 
 ## Termine anlegen: `preview` und `direct`
@@ -121,19 +124,47 @@ consequences of user actions*), weil er nur den technischen Aufruf `create_event
 zeigt, ohne zu erklären, warum der Agent genau diesen Termin plant und dass ein „j“ ihn
 tatsächlich in den Kalender schreibt.
 
+## Von selbst handeln: `--trigger`
+
+```bash
+CONDITION=direct python -m agent --trigger                            # außerhalb der Ruhezeit (07:20 aus context.json)
+NOW=2026-10-29T23:10 CONDITION=direct python -m agent --trigger       # in der Ruhezeit
+```
+
+Ohne Frage, ein einziger Lauf – so, wie ihn ein Cron-Eintrag starten würde:
+
+1. **Kontext lesen** (`context.json` über `DATA_BASE_URL`, bei jedem Lauf neu): Zeitpunkt
+   `now`, Ruhezeiten `quiet_hours`, Hinweise `signals`. `NOW` ersetzt `now` – auch im
+   Werkzeug `context`, das das Modell aufrufen kann.
+2. **Regel im Code** (`reason_to_wait` in `agent/trigger.py`, nicht im Modell): In der
+   Ruhezeit (z. B. 22:00–07:00, über Mitternacht) oder ohne Hinweis tut der Agent nichts.
+   Das Modell wird dann gar nicht gefragt; der Grund steht auf der Standardausgabe:
+   `Nichts zu tun: Es ist 23:10 Uhr und damit Ruhezeit (22:00–07:00 Uhr).`
+3. **Handeln:** Sonst wird aus dem Hinweis eine Aufgabe (`build_task`; mehrere Hinweise
+   ergeben eine gemeinsame Aufgabe), und die normale Schleife arbeitet sie ab. Für fehlende Reisezeit sucht das Modell eine Verbindung, die
+   nach dem ersten Termin abfährt und vor dem zweiten ankommt, und trägt sie mit
+   `create_event` ein. Gibt es keine, legt es nichts an und sagt das.
+
+Mit den Mock-Daten gibt es **keine** machbare Lösung: Zwischen Standup (bis 10:00) und
+Werkstatt (ab 11:00) fährt kein Zug, der rechtzeitig ankommt – der Agent meldet das und legt
+nichts an. Ob er vor `create_event` fragt, entscheidet weiterhin `CONDITION`, nicht der Trigger.
+
 ## Protokoll
 
 Jeder Lauf schreibt `logs/<run_id>.jsonl`, eine Zeile pro Ereignis mit den Feldern
-`ts`, `run_id`, `event`, `tool`, `args`, `ok`, `model`, `duration_ms`, `condition`
-(dazu z. B. `step`, `result`, `answer`, `reason`).
+`ts`, `run_id`, `event`, `tool`, `args`, `ok`, `model`, `duration_ms`, `condition` und
+`origin` (`request` = Frage, `trigger` = von selbst), dazu z. B. `step`, `result`,
+`answer`, `reason`.
 
 | `event` | wann |
 | --- | --- |
-| `user_task` | Frage kommt rein |
+| `trigger` | nur `--trigger`, erster Eintrag: `now`, `quiet_hours`, auslösende `signals`, `acting`, `reason` |
+| `user_task` | Frage kommt rein (beim Trigger: die aus dem Hinweis gebaute Aufgabe) |
 | `tool_call` / `tool_result` | Werkzeug aufgerufen / Ergebnis (`ok: false` bei Fehler) |
 | `approval_request` | nur `preview`: Frage nach Freigabe einer unumkehrbaren Aktion |
 | `approval_granted` / `approval_denied` | nur `preview`: Antwort darauf (`auto: true` bei `AUTO_APPROVE`) |
 | `final` | Antwort – Lauf erfolgreich |
+| `skipped` | nur `--trigger`: nichts zu tun (Ruhezeit oder kein Hinweis) – Lauf erfolgreich |
 | `error` | Fehler; als letzter Eintrag mit `reason` (z. B. `step_limit`) – Lauf gescheitert |
 
 ## Testen
@@ -159,9 +190,18 @@ echo n | CONDITION=preview python -m agent "Blocke mir am 29.10.2026 um 17:00 ei
 CONDITION=preview AUTO_APPROVE=1 python -m agent "Blocke mir am 29.10.2026 um 17:00 eine Stunde Puffer."
 ```
 
+Trigger ohne Hinweis prüfen – mit einer lokalen Kopie der Mock-Daten, in der in
+`v1/context.json` die Liste `signals` leer ist:
+
+```bash
+git clone https://github.com/jhbelz/agentic-interaction-data.git ../agentic-interaction-data
+cd ../agentic-interaction-data && python -m http.server 8000      # context.json vorher bearbeiten
+DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigger   # im Repo
+```
+
 ## Abgabe
 
 Öffentliches Repo `agentic-interaction-ws2627`, eingereicht als
 `https://github.com/neo709/agentic-interaction-ws2627.git`. `.env`, `.venv/`,
 `logs/` und `var/` sind in `.gitignore`. Die Stände der Übungen sind als Tags gesichert
-(`uebung-1`, `uebung-3`, `uebung-4`, `uebung-5`); `DELEGATION.md` enthält Übung 2.
+(`uebung-1`, `uebung-3`, `uebung-4`, `uebung-5`, `uebung-6`); `DELEGATION.md` enthält Übung 2.

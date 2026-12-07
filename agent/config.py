@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -9,6 +10,7 @@ from dotenv import load_dotenv
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 DEFAULT_MAX_STEPS = 10
 CONDITIONS = ("preview", "direct")
+TIME_FORMAT = "%Y-%m-%dT%H:%M"  # wie "now" in context.json, z. B. 2026-10-29T07:20
 
 
 class ConfigError(Exception):
@@ -24,6 +26,13 @@ class Config:
     max_steps: int       # MAX_STEPS – höchstens so viele Modellaufrufe pro Lauf
     condition: str       # CONDITION – "preview" (erst fragen) oder "direct" (ausführen, dann berichten)
     auto_approve: bool   # AUTO_APPROVE=1 – in preview ohne Nachfrage freigeben
+
+
+def is_time(value) -> bool:
+    try:
+        return datetime.strptime(value, TIME_FORMAT).strftime(TIME_FORMAT) == value
+    except (TypeError, ValueError):
+        return False
 
 
 def load_config() -> Config:
@@ -43,6 +52,10 @@ def load_config() -> Config:
     condition = os.environ.get("CONDITION", "").strip()
     if condition not in CONDITIONS:
         raise ConfigError("CONDITION muss 'preview' oder 'direct' sein.")
+
+    now = os.environ.get("NOW", "").strip()
+    if now and not is_time(now):
+        raise ConfigError("NOW muss das Format YYYY-MM-DDTHH:MM haben, z. B. 2026-10-29T23:10.")
 
     return Config(
         base_url=values["OPENAI_BASE_URL"],

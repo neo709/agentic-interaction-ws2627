@@ -6,6 +6,7 @@ Jedes Werkzeug besteht aus zwei Teilen:
 """
 
 import json
+import os
 import re
 from datetime import date as Date
 from pathlib import Path
@@ -109,7 +110,13 @@ def connections(base_url: str, from_city: str, to_city: str, date: str) -> dict:
 
 def context(base_url: str) -> dict:
     data = fetch_json(base_url, "context.json")
-    return data if data is not None else no_data("den Kontext")
+    if data is None:
+        return no_data("den Kontext")
+    # NOW (z. B. 2026-10-29T23:10) ersetzt den Zeitpunkt aus den Daten – überall, wo der
+    # Kontext gelesen wird: im Trigger und im Werkzeug für das Modell. Geprüft in config.py.
+    if now := os.environ.get("NOW", "").strip():
+        data = {**data, "now": now}
+    return data
 
 
 def create_event(base_url: str, date: str, start: str, end: str, title: str) -> dict:
