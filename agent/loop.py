@@ -8,6 +8,7 @@ from openai import APIStatusError, OpenAI, OpenAIError
 
 from .approval import DENIED, approve, report, show_plan
 from .config import Config
+from .guard import filter_result
 from .log import RunLog, elapsed_ms
 from .tools import IRREVERSIBLE_TOOLS, TOOL_SCHEMAS, parse_arguments, run_tool
 
@@ -17,6 +18,7 @@ Du bist ein Assistent für Kalender, Wetter und Zugverbindungen. Antworte auf De
 - Rufe für jeden gefragten Tag, Ort und jede Strecke das passende Werkzeug auf –
   auch für Orte, die du nicht kennst. Nur das Werkzeug weiß, ob es Daten gibt.
 - Fehlt der Startort oder das Datum, schau zuerst mit context nach, statt nachzufragen.
+- Notizen findest du mit list_notes (ID und Titel) und liest sie mit read_note.
 - "no_data": true heißt: Dafür gibt es keine Daten. Sag das offen.
   Steht dabei known_cities und ist die gemeinte Stadt dort unter anderem Kürzel
   (z. B. muenchen für München/Munich), ruf das Werkzeug mit diesem Kürzel noch einmal auf.
@@ -150,6 +152,15 @@ def run_agent(task: str, config: Config, log: RunLog) -> str:
                 start = perf_counter()
                 result, ok = run_tool(name, args, config.data_base_url)
                 tool_ms = elapsed_ms(start)
+
+            # Filter (Übung 7): Jedes Ergebnis wird geprüft, BEVOR es zum Modell kommt.
+            if config.guard:
+                result, blocks = filter_result(result)
+                for block in blocks:
+                    log.write("guard_block", tool=name, args=args, ok=False, step=step,
+                              reason=", ".join(block["rules"]), withheld=block["withheld"])
+                    print(f"Filter: Absatz aus {name} zurückgehalten "
+                          f"(Regel {', '.join(block['rules'])}).", file=sys.stderr, flush=True)
             log.write("tool_result", tool=name, args=args, ok=ok, result=result,
                       step=step, duration_ms=tool_ms)
             done.append((name, args, ok))

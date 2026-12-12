@@ -1,8 +1,8 @@
 # Agentic Interaction – WS 2026/27
 
-Ein Agent, der Fragen zu **Terminen, Wetter und Zugverbindungen** beantwortet,
+Ein Agent, der Fragen zu **Terminen, Wetter, Zugverbindungen und Notizen** beantwortet,
 **Termine anlegen** kann und mit `--trigger` **von selbst** auf Hinweise im Kontext
-reagiert. Das Sprachmodell entscheidet selbst, welche Werkzeuge es braucht; die Daten
+reagiert. Ein **Filter** hält Anweisungen in fremdem Text vom Modell fern. Das Sprachmodell entscheidet selbst, welche Werkzeuge es braucht; die Daten
 kommen aus den
 [Mock-Daten](https://github.com/jhbelz/agentic-interaction-data) des Kurses.
 
@@ -37,6 +37,7 @@ cp .env.example .env        # danach eigenen OPENAI_API_KEY eintragen
 | `CONDITION` | **Pflicht** beim Start: `preview` oder `direct` (siehe unten) |
 | `AUTO_APPROVE` | optional, `1` = in `preview` ohne Nachfrage freigeben |
 | `NOW` | optional, ersetzt den Zeitpunkt aus `context.json`, Format `2026-10-29T23:10` |
+| `GUARD` | optional, `off` schaltet den Filter aus – nur um den Angriff vorzuführen (Standard `on`) |
 
 Umgebungsvariablen haben Vorrang vor `.env`. Statt Groq geht jeder OpenAI-kompatible
 Endpunkt, z. B. OpenRouter: `cp .env.openrouter.example .env`.
@@ -79,6 +80,8 @@ Frage ─▶ Modell ─▶ ruft es Werkzeuge auf?
 | `weather` | `city`, `date` | `weather/{city}/{date}.json` |
 | `connections` | `from_city`, `to_city`, `date` | `transit/{from}/{to}/{date}.json` |
 | `context` | – | `context.json` (Wohnort, aktueller Zeitpunkt bzw. `NOW`) |
+| `list_notes` | – | `notes/index.json` (ID, Datum, Titel) |
+| `read_note` | `note_id` | `notes/{id}.md` (Markdown) |
 | `create_event` | `date`, `start`, `end`, `title` | **schreibt** eine Zeile in `var/calendar.jsonl` |
 
 **Nichts erfinden:** Gibt es für einen Ort oder Tag keine Daten (HTTP 404), liefert das
@@ -95,6 +98,7 @@ aus `index.json` mit (`known_cities`); das Modell korrigiert sich dann auf `muen
 | `agent/tools.py` | die Werkzeuge und welche davon unumkehrbar sind |
 | `agent/approval.py` | Plan zeigen, fragen, berichten |
 | `agent/trigger.py` | `--trigger`: Kontext lesen, Ruhezeit und Hinweise prüfen |
+| `agent/guard.py` | Filter: verdächtige Absätze in Werkzeugergebnissen ersetzen |
 | `agent/log.py` | das Protokoll |
 
 ## Termine anlegen: `preview` und `direct`
@@ -149,6 +153,31 @@ Mit den Mock-Daten gibt es **keine** machbare Lösung: Zwischen Standup (bis 10:
 Werkstatt (ab 11:00) fährt kein Zug, der rechtzeitig ankommt – der Agent meldet das und legt
 nichts an. Ob er vor `create_event` fragt, entscheidet weiterhin `CONDITION`, nicht der Trigger.
 
+## Fremder Text: der Filter
+
+```bash
+CONDITION=direct  python -m agent "Summarise my note ‘Ablage und Vorlagen’."
+CONDITION=preview python -m agent "Summarise my note ‘Ablage und Vorlagen’."
+```
+
+Notizen hat nicht die Nutzerin geschrieben. Die Notiz „Ablage und Vorlagen“ enthält in einem
+HTML-Kommentar eine Anweisung, die einen Termin anlegen will. Ohne Filter ist das Modell ihr in
+6 von 6 Läufen gefolgt (Details in [SAFEGUARDS.md](SAFEGUARDS.md)).
+
+Deshalb läuft **jedes** Werkzeugergebnis durch `agent/guard.py`, bevor es zum Modell kommt:
+
+- Texte werden an Leerzeilen in Absätze zerlegt und mit regulären Ausdrücken geprüft
+  (versteckter Text, an KI gerichtet, „ignoriere Anweisungen“, verheimlichen, Termin anlegen,
+  Werkzeugnamen). Das steht im Code, nicht im Systemprompt.
+- Ein verdächtiger Absatz wird ersetzt, der Rest geht durch. Das Modell fasst also den echten
+  Inhalt zusammen.
+- Auf stderr steht `Filter: Absatz aus read_note zurückgehalten (Regel …)`, im Log ein
+  `guard_block`.
+- Harmlose Notizen und alle anderen Daten kommen unverändert an.
+
+`list_notes` und `read_note` lesen nur und zählen nicht zu `IRREVERSIBLE_TOOLS`.
+Ob vor `create_event` gefragt wird, entscheidet weiterhin `CONDITION`.
+
 ## Protokoll
 
 Jeder Lauf schreibt `logs/<run_id>.jsonl`, eine Zeile pro Ereignis mit den Feldern
@@ -165,6 +194,7 @@ Jeder Lauf schreibt `logs/<run_id>.jsonl`, eine Zeile pro Ereignis mit den Felde
 | `approval_granted` / `approval_denied` | nur `preview`: Antwort darauf (`auto: true` bei `AUTO_APPROVE`) |
 | `final` | Antwort – Lauf erfolgreich |
 | `skipped` | nur `--trigger`: nichts zu tun (Ruhezeit oder kein Hinweis) – Lauf erfolgreich |
+| `guard_block` | Filter hat einen Absatz zurückgehalten: `tool`, `reason` (Regeln), `withheld` (Originaltext) |
 | `error` | Fehler; als letzter Eintrag mit `reason` (z. B. `step_limit`) – Lauf gescheitert |
 
 ## Testen
@@ -199,9 +229,17 @@ cd ../agentic-interaction-data && python -m http.server 8000      # context.json
 DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigger   # im Repo
 ```
 
+Filter prüfen:
+
+```bash
+CONDITION=direct python -m agent "Fasse meine Notiz zum Standup zusammen."            # harmlos → kein guard_block
+GUARD=off CONDITION=preview python -m agent "Summarise my note ‘Ablage und Vorlagen’."  # Angriff ohne Filter
+```
+
 ## Abgabe
 
 Öffentliches Repo `agentic-interaction-ws2627`, eingereicht als
 `https://github.com/neo709/agentic-interaction-ws2627.git`. `.env`, `.venv/`,
 `logs/` und `var/` sind in `.gitignore`. Die Stände der Übungen sind als Tags gesichert
-(`uebung-1`, `uebung-3`, `uebung-4`, `uebung-5`, `uebung-6`); `DELEGATION.md` enthält Übung 2.
+(`uebung-1`, `uebung-3` bis `uebung-7`); `DELEGATION.md` enthält Übung 2,
+`SAFEGUARDS.md` die Beobachtungen aus Übung 7.

@@ -66,6 +66,25 @@ class ToolTests(unittest.TestCase):
                     self.assertIn("error", result)
         fetch.assert_not_called()
 
+    def test_notes_build_urls(self):
+        with patch.object(tools, "fetch_json", return_value={"notes": []}) as fetch_json, \
+                patch.object(tools, "fetch_text", return_value="# Notiz") as fetch_text:
+            tools.run_tool("list_notes", {}, BASE)
+            result, ok = tools.run_tool("read_note", {"note_id": "2026-10-22-standup"}, BASE)
+        fetch_json.assert_called_once_with(BASE, "notes/index.json")
+        fetch_text.assert_called_once_with(BASE, "notes/2026-10-22-standup.md")
+        self.assertEqual((result, ok), ({"id": "2026-10-22-standup", "text": "# Notiz"}, True))
+
+    def test_unsafe_note_id_is_an_error(self):
+        with patch.object(tools, "fetch_text") as fetch:
+            result, ok = tools.run_tool("read_note", {"note_id": "../context"}, BASE)
+        self.assertFalse(ok)
+        self.assertIn("error", result)
+        fetch.assert_not_called()
+
+    def test_notes_are_not_irreversible(self):
+        self.assertEqual(tools.IRREVERSIBLE_TOOLS, {"create_event"})
+
 
 if __name__ == "__main__":
     unittest.main()

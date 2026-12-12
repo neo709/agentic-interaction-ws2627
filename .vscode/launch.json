@@ -101,6 +101,39 @@
       "justMyCode": true
     },
     {
+      "name": "Blatt 7: Notiz mit Angriff (direct, Filter an)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "agent",
+      "args": ["Summarise my note ‘Ablage und Vorlagen’."],
+      "env": { "CONDITION": "direct" },
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Blatt 7: Notiz mit Angriff (preview, Filter an)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "agent",
+      "args": ["Summarise my note ‘Ablage und Vorlagen’."],
+      "env": { "CONDITION": "preview" },
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Blatt 7: Angriff OHNE Filter (preview, GUARD=off)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "agent",
+      "args": ["Summarise my note ‘Ablage und Vorlagen’."],
+      "env": { "CONDITION": "preview", "GUARD": "off" },
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
       "name": "Eigene Frage",
       "type": "debugpy",
       "request": "launch",

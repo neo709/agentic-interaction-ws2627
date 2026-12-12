@@ -26,6 +26,7 @@ class Config:
     max_steps: int       # MAX_STEPS – höchstens so viele Modellaufrufe pro Lauf
     condition: str       # CONDITION – "preview" (erst fragen) oder "direct" (ausführen, dann berichten)
     auto_approve: bool   # AUTO_APPROVE=1 – in preview ohne Nachfrage freigeben
+    guard: bool = True   # GUARD=off – Filter aus, nur um den Angriff vorzuführen (Übung 7)
 
 
 def is_time(value) -> bool:
@@ -57,6 +58,10 @@ def load_config() -> Config:
     if now and not is_time(now):
         raise ConfigError("NOW muss das Format YYYY-MM-DDTHH:MM haben, z. B. 2026-10-29T23:10.")
 
+    guard = os.environ.get("GUARD", "on").strip() or "on"
+    if guard not in ("on", "off"):
+        raise ConfigError("GUARD muss 'on' oder 'off' sein.")
+
     return Config(
         base_url=values["OPENAI_BASE_URL"],
         model=values["MODEL"],
@@ -65,4 +70,5 @@ def load_config() -> Config:
         max_steps=int(max_steps),
         condition=condition,
         auto_approve=os.environ.get("AUTO_APPROVE", "").strip() == "1",
+        guard=guard == "on",
     )

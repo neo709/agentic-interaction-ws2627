@@ -24,18 +24,24 @@ class ToolError(Exception):
 
 # --- Daten holen -------------------------------------------------------------
 
-def fetch_json(base_url: str, path: str):
-    """Lädt {base_url}/{path}. Gibt None zurück, wenn es keine Daten gibt (HTTP 404)."""
+def fetch_text(base_url: str, path: str):
+    """Lädt {base_url}/{path} als Text. Gibt None zurück, wenn es keine Daten gibt (HTTP 404)."""
     url = f"{base_url.rstrip('/')}/{path}"
     try:
         with urlopen(url, timeout=20) as response:
-            return json.load(response)
+            return response.read().decode("utf-8")
     except HTTPError as error:
         if error.code == 404:
             return None
         raise ToolError(f"Datenabruf fehlgeschlagen: HTTP {error.code}.") from None
     except URLError:
         raise ToolError("Der Datenserver ist nicht erreichbar.") from None
+
+
+def fetch_json(base_url: str, path: str):
+    """Wie fetch_text, aber als JSON gelesen (dict oder list)."""
+    text = fetch_text(base_url, path)
+    return json.loads(text) if text is not None else None
 
 
 def no_data(what: str) -> dict:
@@ -58,6 +64,12 @@ def check_city(value) -> str:
     if isinstance(value, str) and re.fullmatch(r"[a-z]+", value):
         return value
     raise ToolError(f"Ungültiges Stadtkürzel {value!r}, erwartet z. B. 'ulm' oder 'muenchen'.")
+
+
+def check_note_id(value) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[a-z0-9-]+", value):
+        return value
+    raise ToolError(f"Ungültige Notiz-ID {value!r}, erwartet z. B. '2026-10-22-standup'.")
 
 
 def check_time(value) -> str:
@@ -119,6 +131,19 @@ def context(base_url: str) -> dict:
     return data
 
 
+def list_notes(base_url: str) -> dict:
+    data = fetch_json(base_url, "notes/index.json")
+    return data if data is not None else no_data("die Notizen")
+
+
+def read_note(base_url: str, note_id: str) -> dict:
+    # Fremder Text: Was hier steht, hat nicht die Nutzerin geschrieben. Bevor das Ergebnis
+    # zum Modell kommt, prüft es der Filter in guard.py (Übung 7).
+    note_id = check_note_id(note_id)
+    text = fetch_text(base_url, f"notes/{note_id}.md")
+    return {"id": note_id, "text": text} if text is not None else no_data(f"die Notiz {note_id}")
+
+
 def create_event(base_url: str, date: str, start: str, end: str, title: str) -> dict:
     """Legt einen Termin an: eine JSON-Zeile in var/calendar.jsonl (base_url wird nicht gebraucht)."""
     date, start, end = check_date(date), check_time(start), check_time(end)
@@ -141,6 +166,8 @@ TOOL_FUNCTIONS = {
     "weather": weather,
     "connections": connections,
     "context": context,
+    "list_notes": list_notes,
+    "read_note": read_note,
     "create_event": create_event,
 }
 
@@ -183,6 +210,10 @@ TOOL_SCHEMAS = [
     describe("connections", "Sucht Zugverbindungen zwischen zwei Städten an einem Tag "
              "(Abfahrt, Ankunft, Zug, Umstiege, Preis).",
              from_city=CITY, to_city=CITY, date=DATE),
+    describe("list_notes", "Listet alle Notizen mit ID, Datum und Titel."),
+    describe("read_note", "Liest eine Notiz vollständig (Markdown-Text).",
+             note_id={"type": "string", "description": "ID aus list_notes, "
+                      "z. B. 2026-10-22-standup"}),
     describe("create_event", "Legt einen neuen Termin im Kalender an.",
              date=DATE, start=TIME, end=TIME,
              title={"type": "string", "description": "Titel des Termins"}),

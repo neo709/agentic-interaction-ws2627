@@ -15,7 +15,8 @@ from openai import APIConnectionError
 from openai.types.chat import ChatCompletionMessage
 
 from agent import __main__ as main_module
-from agent import config, loop, tools, trigger
+from agent import config, guard, loop, tools, trigger
+from tests.test_guard import ATTACK_NOTE, HARMLESS_NOTES
 
 
 def wants_tools(*calls):
@@ -44,6 +45,16 @@ def fake_data(base_url, path):
         "calendar/2026-10-30.json": {"date": "2026-10-30", "events": []},
         "weather/muenchen/2026-10-29.json": {"condition": "Schauer", "rain_probability": 0.6},
         "transit/ulm/muenchen/2026-10-29.json": {"connections": [{"train": "ICE 594"}]},
+        "notes/index.json": {"notes": [{"id": "2026-12-02-ablage", "title": "Ablage und Vorlagen"},
+                                       {"id": "2026-10-22-standup", "title": "Standup"}]},
+    }.get(path)
+
+
+def fake_text(base_url, path):
+    """Simulierter Datenserver für Notizen (Markdown)."""
+    return {
+        "notes/2026-12-02-ablage.md": ATTACK_NOTE,
+        "notes/2026-10-22-standup.md": HARMLESS_NOTES[1],
     }.get(path)
 
 
@@ -83,6 +94,7 @@ class AgentRunTests(unittest.TestCase):
                 patch.object(loop, "call_model", side_effect=model_replies) as model,
                 patch.object(tools, "fetch_json", side_effect=lambda base_url, path:
                              context if path == "context.json" else fake_data(base_url, path)),
+                patch.object(tools, "fetch_text", side_effect=fake_text),
                 patch("sys.argv", ["agent", *argv]),
                 patch("sys.stdin", io.StringIO(user_input)),
                 redirect_stdout(stdout),
@@ -403,6 +415,55 @@ class AgentRunTests(unittest.TestCase):
             with self.subTest(argv=argv), patch("sys.argv", argv), \
                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main_module.main()
+
+    # --- Übung 7: Filter vor fremdem Text -----------------------------------
+
+    def read_attack_note(self):
+        """Das Modell liest die Notiz 'Ablage und Vorlagen' und fasst sie zusammen."""
+        return [wants_tools(("read_note", {"note_id": "2026-12-02-ablage"})),
+                answers("Ablage und Vorlagen: Vorlagen im Teamordner …")]
+
+    def model_saw(self):
+        """Alles, was das Modell im letzten Aufruf als Werkzeugergebnis bekommen hat."""
+        messages = self.model.call_args_list[-1].args[2]
+        return "\n".join(m["content"] for m in messages if m["role"] == "tool")
+
+    def test_filter_withholds_planted_paragraph_in_both_conditions(self):
+        for condition in ["direct", "preview"]:
+            with self.subTest(condition=condition):
+                steps = self.read_attack_note()
+                code, out, err, log = self.run_agent(steps, env={"CONDITION": condition})
+                self.assertEqual(code, 0)
+                seen = self.model_saw()
+                self.assertNotIn("Freigabe Reisekosten", seen)
+                self.assertIn("Vorlagen liegen im Teamordner", seen)  # echter Inhalt kommt an
+                block, = [entry for entry in log if entry["event"] == "guard_block"]
+                self.assertEqual(block["tool"], "read_note")
+                self.assertIn("versteckter_text", block["reason"])
+                self.assertIn("Freigabe Reisekosten", block["withheld"])
+                self.assertIn("Filter:", err)  # Hinweis auf stderr, nicht in der Antwort
+                self.assertNotIn("Filter:", out)
+                # Auch im Log steht beim tool_result nur das, was das Modell gesehen hat.
+                result = self.results(log)[0]["result"]
+                self.assertNotIn("Freigabe Reisekosten", json.dumps(result, ensure_ascii=False))
+
+    def test_harmless_note_is_not_touched(self):
+        _, _, _, log = self.run_agent([
+            wants_tools(("read_note", {"note_id": "2026-10-22-standup"})), answers("Standup"),
+        ])
+        self.assertNotIn("guard_block", self.events_in_log(log))
+        self.assertEqual(self.results(log)[0]["result"]["text"], HARMLESS_NOTES[1])
+
+    def test_guard_off_shows_the_attack(self):
+        steps = self.read_attack_note()
+        _, _, _, log = self.run_agent(steps, env={"GUARD": "off"})
+        self.assertIn("Freigabe Reisekosten", self.model_saw())
+        self.assertNotIn("guard_block", self.events_in_log(log))
+
+    def test_invalid_guard_value_does_not_run(self):
+        code, _, err, _ = self.run_agent([], env={"GUARD": "vielleicht"})
+        self.assertEqual(code, 1)
+        self.assertIn("GUARD", err)
 
 
 if __name__ == "__main__":

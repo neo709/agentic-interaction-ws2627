@@ -30,7 +30,7 @@ class RunLog:
             "run_id": self.run_id,
             "event": event,  # user_task, tool_call, tool_result, final, error,
                              # approval_request, approval_granted, approval_denied,
-                             # trigger, skipped
+                             # trigger, skipped, guard_block
             "tool": tool,
             "args": args,
             "ok": ok,
